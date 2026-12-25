@@ -19,7 +19,7 @@
      "today": "<YYYY-MM-DD>",
      "slug": "<slug>",
      "spec_file": "ideas/<slug>/spec.md",
-     "stage_id": "<S1>",
+     "stage_id": "<id этапа, например S1>",
      "target_dir": "mvps/<slug>",
      "max_fix_rounds": 2
    }
@@ -30,7 +30,7 @@
 6. Если `ok: false`: покажи `error` и `warnings`, реестр не меняй и предложи повторить этап, когда причина устранена.
 7. Запиши результат в реестр до показа:
    - `pass: true` → допиши `stage_id` в отметку `built:` в `notes`; `next_action` — `build <next_stage_id>`, а если `next_stage_id` равен null — `launch`;
-   - `pass: false` → `next_action` — `build <stage_id>` (тот же этап), `notes` не меняй.
+   - `pass: false` → запиши только `next_action` — `build <stage_id>` (тот же этап): `set <slug> 'next_action=build <stage_id>' --today <today>`. Статус и `notes` не меняй: building означает, что хотя бы один этап принят.
 
    Пример для принятого S1, за которым идёт S2:
 

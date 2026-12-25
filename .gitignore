@@ -10,5 +10,5 @@ ideas/radar/logs/
 # macOS
 .DS_Store
 
-# profile/ holds the owner's personal data (budget, income goal).
-# Add "profile/" to this file if the repository is ever shared.
+# Owner's personal data (budget, income goal): stays on this machine
+profile/

@@ -45,16 +45,16 @@ python3 .claude/skills/idea-to-mvp/scripts/ledger.py summary
 |---|---|---|
 | `proposed` | показана владельцу, решения нет | этап `validate`, часть 1: согласие на запуск и есть выбор идеи |
 | `picked` | выбрана владельцем | этап `validate`, часть 1; с отметкой «валидация пропущена» в `notes` — этап `design` |
-| `validating` | набор валидации готов, идут эксперименты | этап `validate`, часть 2: результаты и вердикт |
+| `validating` | набор валидации готов, идут эксперименты | этап `validate`, часть 2: результаты и вердикт; при `next_action=validate` (после PIVOT набор ещё не пересобран) — часть 1 |
 | `validated` | владелец записал вердикт GO | этап `design` |
 | `designed` | спецификация утверждена | этап `build` |
 | `building` | идёт сборка по этапам | этап `build`: следующий этап или запуск продукта |
 | `launched` | продукт запущен | покажи запись и остановись; дальнейшая разработка идёт через `/continue-project mvps/<slug>` |
 | `rejected`, `killed`, `parked` | отклонена на выборе; закрыта после экспериментов; отложена | покажи `reason` и спроси через AskUserQuestion: «Вернуть в работу» или «Оставить как есть» |
 
-Возврат в работу: для `rejected` и `killed` запиши `status=picked next_action=validate` (спрос проверяется заново), для `parked` верни статус из отметки `до паузы: <статус>` в `notes`, а если её нет — `picked`. Добавь в `notes` отметку `возврат <today>` и продолжай по таблице.
+Возврат в работу: для `rejected` и `killed` запиши `status=picked next_action=validate` (спрос проверяется заново); для `parked` верни статус из отметки `до паузы: <статус>` в `notes`, а если её нет — `status=picked next_action=validate`. Отметку `до паузы: ...` при этом убери из `notes`, чтобы при следующей паузе она не спорила с новой. Добавь в `notes` отметку `возврат <today>` и продолжай по таблице.
 
-Значения `next_action`, которые пишет этот скилл: `pick`, `validate`, `experiments`, `design`, `approve spec`, `build S<n>`, `launch`, `-` (действий нет).
+Значения `next_action`, которые пишет этот скилл: `pick` (proposed), `validate` (picked; validating после PIVOT, пока набор не пересобран), `experiments` (validating), `design` (validated или валидация пропущена), `approve spec` (спецификация ждёт утверждения), `build S<n>` (designed, building), `launch` (все этапы собраны), `-` (действий нет: rejected, killed, launched).
 
 ## Запуск workflow
 
@@ -74,14 +74,14 @@ python3 .claude/skills/idea-to-mvp/scripts/ledger.py summary
 - `ideas/ledger.json` меняется только командами `ledger.py`, не через Edit или Write: скрипт проверяет статусы и пишет файл атомарно. Статус в шапке `idea.md` — снимок на момент создания, актуальный статус есть только в реестре.
 - Записывай сразу после результата этапа и после каждого решения владельца, до следующего вопроса: так прерванную сессию можно продолжить с того же места.
 - Команды вызывай по одной из корня проекта, полной строкой `python3 .claude/skills/idea-to-mvp/scripts/ledger.py ...`, без `cd`, `&&` и пайпов: в таком виде они проходят по разрешению из `.claude/settings.json`. Короткая запись `set <slug> ...` в файлах этапов означает эту же полную строку.
-- Значения с пробелами бери в одинарные кавычки, апостроф внутри значения заменяй на «’»: тексты идей приходят из веба и не должны исполниться в оболочке.
+- Текстовые значения (названия, причины, отметки) бери в одинарные кавычки, апостроф внутри значения заменяй на «’»: тексты идей приходят из веба и не должны исполниться в оболочке.
 - `notes` — список отметок через «; », например `radar; валидация пропущена; built: S1,S2`. Команда `set` заменяет поле целиком, поэтому возьми текущее значение из `show <slug>` и допиши новую отметку к прежним.
-- Если владелец на любом шаге решил отложить идею, запиши `status=parked next_action=-`, причину в `reason` и отметку `до паузы: <прежний статус>` в `notes`: по ней идея вернётся на тот же этап.
+- Если владелец на любом шаге решил отложить идею, запиши `status=parked`, причину в `reason` и отметку `до паузы: <прежний статус>` в `notes`: по ней идея вернётся на тот же этап. Поле `next_action` не трогай: оно подскажет, с чего продолжать.
 
 ```
 python3 .claude/skills/idea-to-mvp/scripts/ledger.py set <slug> status=picked next_action=validate --today <today>
 python3 .claude/skills/idea-to-mvp/scripts/ledger.py set <slug> status=rejected next_action=- 'reason=<причина словами владельца>' --today <today>
-python3 .claude/skills/idea-to-mvp/scripts/ledger.py set <slug> status=parked next_action=- 'reason=<почему отложена>' 'notes=<прежние отметки>; до паузы: validating' --today <today>
+python3 .claude/skills/idea-to-mvp/scripts/ledger.py set <slug> status=parked 'reason=<почему отложена>' 'notes=<прежние отметки>; до паузы: validating' --today <today>
 ```
 
 ## Правила для всех этапов

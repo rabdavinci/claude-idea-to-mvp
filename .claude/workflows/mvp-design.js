@@ -98,7 +98,6 @@ const REVISE_SCHEMA = {
   type: 'object',
   properties: {
     decisions_written: { type: 'boolean' },
-    title: { type: 'string' },
     stack: { type: 'string' },
     stages: {
       type: 'array',
@@ -131,7 +130,7 @@ const REVISE_SCHEMA = {
     },
     notes: { type: 'string' },
   },
-  required: ['decisions_written', 'title', 'stack', 'stages', 'open_questions', 'risks', 'resolutions', 'notes'],
+  required: ['decisions_written', 'stack', 'stages', 'open_questions', 'risks', 'resolutions', 'notes'],
 }
 
 // ---- Helpers ---------------------------------------------------------------------
@@ -162,6 +161,9 @@ const dirPath = v => str(v).replace(/^(\.\/)+/, '').replace(/\/+$/, '')
 const hasDotDot = p => p.split('/').includes('..')
 // Agents write where out_dir points, so it has to be a folder inside the project.
 const insideProject = p => p !== '' && p !== '.' && !/^[\/~]/.test(p) && !hasDotDot(p)
+
+// "S2", "s2" and "S2 — напоминания" all mean stage S2; text without an S-number is kept as it is.
+const stageIdOf = v => (String(v == null ? '' : v).match(/\bS\d+\b/i) || [clip(v, 10)])[0].toUpperCase()
 
 const rank = { critical: 0, major: 1, minor: 2 }
 const rankOf = f => (rank[f.severity] === undefined ? rank.minor : rank[f.severity])
@@ -263,7 +265,7 @@ ${pathsNote}
 Что прочитать
 1. Карточку идеи ${ideaFile}: кто платит и за что, проблема, решение и состав MVP, канал, цена, доказательства спроса, конкуренты, риски, допущения.
 2. ${validationSource}
-3. ${specFile} и ${decisionsFile}, если они уже существуют. Тогда это повторный запуск: владелец вернул спецификацию на доработку, его правки лежат в профиле под заголовком «Замечания владельца» и важнее прежних решений. Перепиши ${specFile} целиком с их учётом.
+3. ${specFile} и ${decisionsFile}, если они уже существуют. Тогда это повторный запуск, и прежняя версия ${specFile} — основа, а не материал на выброс. Если в профиле есть раздел «Замечания владельца», владелец вернул спецификацию на доработку: измени то, чего требуют его замечания (они важнее прежних решений), остальное сохрани. Если такого раздела нет, прошлый запуск оборвался: сверь файл с требованиями ниже и допиши недостающее.
 
 ${dataNote('упомяни это в notes')}
 
@@ -288,7 +290,7 @@ ${SPEC_SKELETON}
 11. ${noWeb}
 12. Пиши по-русски; идентификаторы, пути, имена полей и команды — на английском, названия продуктов и компаний — в оригинале.
 
-Запиши файл целиком, затем перечитай его: все заголовки на месте, у каждого этапа есть критерии приёмки и команды проверки.
+Запиши файл (при повторном запуске прежнюю версию можно править на месте), затем перечитай его целиком: все заголовки на месте, у каждого этапа есть критерии приёмки и команды проверки.
 
 Ответ по схеме
 - spec_written: true, только если ${specFile} записан и ты его перечитал. Если карточку идеи не удалось прочитать, ничего не пиши, верни false и объясни причину в notes.
@@ -415,7 +417,7 @@ ${pathsNote}
 1. Спецификацию ${specFile}.
 2. Карточку идеи ${ideaFile}.
 3. ${validationSource}
-4. ${decisionsFile}, если он уже существует: значит, это повторный запуск после правок владельца.
+4. ${decisionsFile}, если он уже существует: значит, это повторный запуск, и прежние записи в нём нужно сохранить.
 
 ${dataNote('упомяни это в notes')}
 
@@ -424,7 +426,7 @@ ${profileBlock}
 ${findingsPart}
 
 Порядок работы
-1. По каждому замечанию critical и major реши: применить или отклонить. Отклонять стоит, когда замечание ошибочно, противоречит карточке идеи или итогам валидации либо раздувает MVP без подтверждённой потребности. Замечания minor применяй, когда это дёшево и не увеличивает объём.
+1. По каждому замечанию critical и major реши: применить или отклонить. Отклонять стоит, когда замечание ошибочно, противоречит карточке идеи, итогам валидации или решению владельца из раздела «Замечания владельца» либо раздувает MVP без подтверждённой потребности. Просьба владельца сохранить остальную спецификацию не мешает исправлять ошибки, которые нашло ревью. Замечания minor применяй, когда это дёшево и не увеличивает объём.
 2. Правь ${specFile} на месте. Заголовки, их порядок и столбцы таблицы этапов (${STAGE_COLUMNS}) остаются прежними: по ним файл читают сборка этапов (workflow mvp-build) и команда /idea-to-mvp. Символа «|» внутри ячеек быть не должно: несколько значений разделяй тегом <br>.
 3. Перечитай итоговый файл: этапы идут S1, S2, … без пропусков; у каждого есть критерии приёмки в виде наблюдаемого поведения и команды проверки, которые запускаются из папки продукта без ручных действий; модель данных и API-контракт согласованы с этапами; S1 остался наименьшим срезом, за который покупатель может заплатить или дать обязательство.
 4. Запиши ${decisionsFile} в стиле ADR по образцу:
@@ -443,7 +445,7 @@ ${findingsPart}
 
 Ответ по схеме — по итоговому тексту спецификации
 - decisions_written: true, только если ${decisionsFile} записан.
-- title: название идеи. stack: стек одной строкой, например «Next.js, PostgreSQL, Stripe Checkout».
+- stack: стек одной строкой, например «Next.js, PostgreSQL, Stripe Checkout».
 - stages: все этапы таблицы по порядку: id, goal — цель одной фразой, est_days — оценка в днях числом.
 - open_questions: вопросы владельцу из спецификации; blocking: true для блокирующих. Пустой список, если вопросов нет.
 - risks: 3–5 главных рисков и компромиссов, каждый одной строкой.
@@ -472,7 +474,9 @@ const resolutions = {}
 list(final.resolutions)
   .filter(isObj)
   .forEach(r => {
-    resolutions[clip(r.id, 10).toUpperCase()] = r
+    // "F3", "f3" and "F3:" all mean finding F3.
+    const id = (String(r.id == null ? '' : r.id).match(/F\d+/i) || [''])[0].toUpperCase()
+    if (id) resolutions[id] = r
   })
 const serious = findings.filter(f => f.severity !== 'minor')
 const unanswered = serious.filter(f => !resolutions[f.id])
@@ -493,7 +497,7 @@ if (declined.length > 5) {
 
 const stages = list(final.stages)
   .filter(isObj)
-  .map(s => ({ id: clip(s.id, 10).toUpperCase(), goal: clip(s.goal, 200), est_days: Number(s.est_days) > 0 ? Number(s.est_days) : 0 }))
+  .map(s => ({ id: stageIdOf(s.id), goal: clip(s.goal, 200), est_days: Number(s.est_days) > 0 ? Number(s.est_days) : 0 }))
   .filter(s => s.id)
 if (!stages.length) {
   return fail(
