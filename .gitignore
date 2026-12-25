@@ -1,0 +1,14 @@
+# MVP code: every mvps/<slug>/ is its own git repository
+mvps/
+
+# Raw JSON output of headless radar runs (scripts/radar.sh)
+ideas/radar/logs/
+
+# Personal Claude Code settings of this machine
+.claude/settings.local.json
+
+# macOS
+.DS_Store
+
+# profile/ holds the owner's personal data (budget, income goal).
+# Add "profile/" to this file if the repository is ever shared.
