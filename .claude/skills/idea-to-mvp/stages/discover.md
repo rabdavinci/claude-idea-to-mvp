@@ -19,7 +19,7 @@
 
    В режиме проверки состав не зависит от глубины (3 скаута, аналитик, критик, судья, 2 писаря: около 8 агентов, 5-10 минут), меняется только бюджет поиска. Предложи два варианта: «standard (рекомендуется)» — до 32 поисков, «quick» — до 24.
 3. Собери аргументы.
-   - `today`, `profile_public`, `profile_full` — по общим правилам из SKILL.md.
+   - `today`, `language`, `profile_public`, `profile_full` — по общим правилам из SKILL.md.
    - `known_ideas` — массив, который печатает `python3 .claude/skills/idea-to-mvp/scripts/ledger.py known`; `taken_slugs` — массив из `python3 .claude/skills/idea-to-mvp/scripts/ledger.py slugs` (при пустом реестре обе команды печатают `[]`). Передавай их как есть: по первому генераторы не повторяют уже предложенное и отклонённое, по второму новые slug не совпадают со старыми.
    - `out_dir` — `ideas/runs/<today>-<direction-slug>`, где direction-slug — 2-5 латинских слов через дефис (перевод или транслит направления; строчные буквы, цифры, дефисы; до 40 символов). Для проверки идеи — `ideas/runs/<today>-check-<slug идеи>`. Если Glob по шаблону `<out_dir>*/*` что-то находит, такая папка уже занята: добавь к имени `-2`, `-3`, чтобы отчёт прошлого прогона не был перезаписан.
    - `feedback` — замечания владельца при повторном прогоне, иначе null.
@@ -28,9 +28,10 @@
    ```json
    {
      "today": "<YYYY-MM-DD>",
+     "language": "<тег из сводки, например ru, en, uz>",
      "direction": "<направление рынка или тема идеи>",
      "depth": "<quick | standard | deep>",
-     "profile_public": "<раздел «Для поиска» из profile/founder.md>",
+     "profile_public": "<текст раздела «Для поиска» / «For research» из profile/founder.md>",
      "profile_full": "<весь profile/founder.md>",
      "known_ideas": [{ "title": "<название>", "one_liner": "<суть>", "status": "<статус>", "reason": "<причина или пусто>" }],
      "taken_slugs": ["<slug>", "<slug>"],
@@ -50,6 +51,12 @@
    ```
    python3 .claude/skills/idea-to-mvp/scripts/ledger.py add --slug <slug> --title '<title>' --one-liner '<one_liner>' --direction '<direction>' --run <out_dir> --score <score> --confidence <confidence> --verdict <verdict> --status proposed --next-action pick --today <today>
    ```
+
+   Команда печатает итоговый slug. Он отличается от переданного, если за время прогона такой slug занял кто-то другой (например, радар по расписанию). Дальше работают по slug из реестра, а папка идеи обязана называться так же, поэтому сразу приведи их в соответствие:
+   1. Прочитай `ideas/<переданный slug>/idea.md` и сравни `title` с идеей из `top`: в одну папку писали два прогона, и в ней осталась карточка того, кто записал последним.
+   2. Карточка наша → запиши её копию в `ideas/<итоговый slug>/idea.md`, заменив slug во frontmatter (`id`, `slug`) и в командах `/idea-to-mvp <slug>`; остальное не меняй. Во всех следующих шагах используй новый путь вместо `idea_file`. Карточка прежней идеи при этом перезаписана: скажи владельцу, что идею `<переданный slug>` надо проверить заново через `/idea-to-mvp check`, до этого валидацию по ней не запускай.
+   3. Карточка чужая → не копируй её: под новым slug оказались бы доказательства другой идеи. Нашей карточки больше нет, поэтому `idea_file` считай равным null и предложи восстановить её через `/idea-to-mvp check <суть идеи>`.
+   4. В обоих случаях дальше используй итоговый slug, а старую папку не удаляй: она принадлежит идее, которая заняла slug раньше.
 8. Покажи владельцу результат:
    - воронку одной строкой: сигналов `stats.signals` (страниц открыто: `stats.signals_opened`), кандидатов `stats.candidates`, финалистов `stats.finalists`, показано идей; скаутов отработало `stats.scouts_ok`, не отработало `stats.scouts_failed`; поисков потрачено `stats.searches_used`;
    - таблицу сравнения «идея | балл | уверенность | сильнейшее доказательство со ссылкой | главный конкурент и цена | главный риск | недель до MVP» из полей `title`, `score`, `confidence`, `strongest_evidence` (`claim` и ссылка на `url`), `top_competitor` (`name`, `pricing`, ссылка на `url`), `main_risk`, `est_weeks`;

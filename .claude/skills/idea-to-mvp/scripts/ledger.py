@@ -38,6 +38,10 @@ except ImportError:  # no flock on this platform (Windows): writes go unlocked
 DEFAULT_FILE = os.path.join("ideas", "ledger.json")
 PROFILE_FILE = os.path.join("profile", "founder.md")
 VERSION = 1
+# The owner's output language is any BCP 47 tag (ru, uz-Cyrl, pt-BR, ...). Only its shape is
+# checked, with the same pattern as in the workflows: the value goes into prompts.
+DEFAULT_LANGUAGE = "ru"
+LANGUAGE_RE = re.compile(r"[a-z]{2,3}(-[a-z0-9]{2,8}){0,3}", re.IGNORECASE | re.ASCII)
 
 # Pipeline order; summary prints its counters in this order.
 STATUSES = (
@@ -61,7 +65,15 @@ class LedgerError(Exception):
 
 
 class Parser(argparse.ArgumentParser):
-    """argparse exits with code 2 on a usage error; this tool promises 1."""
+    """argparse exits with code 2 on a usage error; this tool promises 1.
+
+    Abbreviated flags are rejected: "--stat" must not silently mean "--status".
+    Sub-commands are built from the same class, so the default covers them too.
+    """
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
 
     def error(self, message):
         self.print_usage(sys.stderr)
@@ -209,6 +221,57 @@ def table(columns, ideas):
     )
 
 
+# ---------- profile ----------
+
+def frontmatter_value(text, key):
+    """Return a scalar from the YAML frontmatter at the very top of text, '' when there is none."""
+    lines = text.splitlines()
+    if not lines or lines[0].rstrip() != "---":
+        return ""
+    found = ""
+    for line in lines[1:]:
+        if line.rstrip() == "---":
+            return found
+        name, separator, value = line.partition(":")
+        if separator and name.strip() == key:
+            found = re.split(r"\s#", value, maxsplit=1)[0].strip().strip("'\"").strip()
+    return ""  # never closed: not a frontmatter
+
+
+def language_tag(value):
+    """Return a well-formed tag in its usual case (uz-Cyrl, pt-BR), '' for anything else."""
+    value = value.strip().replace("_", "-")
+    if not LANGUAGE_RE.fullmatch(value):
+        return ""
+    first, *rest = value.lower().split("-")
+    for index, part in enumerate(rest):
+        if part.isalpha() and len(part) == 4:
+            rest[index] = part.capitalize()  # script
+        elif part.isalpha() and len(part) == 2:
+            rest[index] = part.upper()  # region
+    return "-".join([first] + rest)
+
+
+def language_line():
+    """The summary line with the output language; anything missing or malformed means the default."""
+    try:
+        with open(PROFILE_FILE, "r", encoding="utf-8-sig") as handle:
+            value = frontmatter_value(handle.read(), "language")
+    except FileNotFoundError:
+        problem = "профиля нет"
+    except (OSError, UnicodeError) as exc:
+        problem = "профиль не читается: {}".format(exc)
+    else:
+        tag = language_tag(value)
+        if tag:
+            return "Язык: {}".format(tag)
+        if value:
+            problem = "в профиле указан {!r}, это не тег языка вида en, uz-Cyrl, pt-BR".format(value[:40])
+        else:
+            problem = "в профиле язык не указан"
+    return "Язык: {} (по умолчанию: {})".format(DEFAULT_LANGUAGE, problem)
+
+
 # ---------- commands ----------
 
 def cmd_summary(args):
@@ -216,6 +279,7 @@ def cmd_summary(args):
         lines = ["Профиль основателя: есть ({})".format(PROFILE_FILE)]
     else:
         lines = ["Профиль основателя: нет ({} не найден; создаётся командой /idea-to-mvp profile)".format(PROFILE_FILE)]
+    lines.append(language_line())
     try:
         ideas = newest_first(load(args.file)["ideas"])
         if ideas:
@@ -339,7 +403,7 @@ def build_parser():
     commands = parser.add_subparsers(dest="command", metavar="команда")
     commands.required = True
 
-    commands.add_parser("summary", parents=[common], help="есть ли профиль, счётчики по статусам, строка на идею")
+    commands.add_parser("summary", parents=[common], help="есть ли профиль, язык, счётчики по статусам, строка на идею")
 
     sub = commands.add_parser("list", parents=[common], help="таблица идей или JSON")
     sub.add_argument("--status", help="только идеи с этим статусом")

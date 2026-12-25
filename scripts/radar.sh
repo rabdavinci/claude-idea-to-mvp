@@ -13,6 +13,10 @@
 #   scripts/radar.sh quick B2B AI tools    one explicit direction
 #
 # Environment:
+#   RADAR_MODEL       model of the radar session (default sonnet), an alias or a
+#                     full name. Without it the run would use the owner's default
+#                     model, often the most expensive one. The workflow agents
+#                     keep the models set for them, whatever this value is.
 #   RADAR_MAX_USD     spending cap for one run in USD (default 15). A run that
 #                     reaches the cap stops early and is reported as failed.
 #   RADAR_BG_WAIT_MS  how long the headless session may wait for a background
@@ -66,6 +70,7 @@ echo "radar: $(date '+%F %T') starting: $prompt"
 # dontAsk denies everything that is not on the allow list instead of waiting for an answer.
 claude_status=0
 claude -p "$prompt" \
+  --model "${RADAR_MODEL:-sonnet}" \
   --permission-mode dontAsk \
   --allowedTools "Workflow,WebSearch,WebFetch,Read,Write,Edit,Glob,Grep,Bash(python3 .claude/skills/idea-to-mvp/scripts/ledger.py *)" \
   --max-budget-usd "${RADAR_MAX_USD:-15}" \
@@ -73,8 +78,8 @@ claude -p "$prompt" \
   < /dev/null > "$log_file" || claude_status=$?
 
 # The exit code alone is not enough: an API error can end the run with exit code 0
-# and "is_error": true in the JSON result. The result text is Russian, so print it
-# as UTF-8 whatever the locale is.
+# and "is_error": true in the JSON result. The result text may be in any language, so print
+# it as UTF-8 whatever the locale is.
 PYTHONIOENCODING=utf-8 python3 - "$log_file" "$claude_status" <<'PY'
 import json
 import sys

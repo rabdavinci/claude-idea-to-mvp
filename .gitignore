@@ -1,8 +1,8 @@
 # MVP code: every mvps/<slug>/ is its own git repository
 mvps/
 
-# Raw JSON output of headless radar runs (scripts/radar.sh)
-ideas/radar/logs/
+# Owner's ideas, market research and radar output: stay on this machine
+ideas/
 
 # Personal Claude Code settings of this machine
 .claude/settings.local.json

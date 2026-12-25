@@ -12,18 +12,232 @@ export const meta = {
 }
 
 // Market discovery for product ideas, or a check of the owner's own idea (own_idea is set).
-// args:    { today, direction, depth, profile_public, profile_full, known_ideas, taken_slugs, own_idea, feedback, out_dir, ideas_dir }
-// returns: { ok, mode, direction, depth, today, out_dir, report_file, stats, top, rejected, warnings }
-//          or { ok: false, error, warnings } when the run cannot give an honest result
+// args:    { today, direction, depth, profile_public, profile_full, known_ideas, taken_slugs, own_idea, feedback, out_dir, ideas_dir, language }
+// returns: { ok, language, mode, direction, depth, today, out_dir, report_file, stats, top, rejected, warnings }
+//          or { ok: false, language, error, warnings } when the run cannot give an honest result
 //          (with stats added once the scouts have run, so the spent searches stay visible).
 // Agents:  quick ~12, standard ~18, deep ~25 (scouts, ideators, screener, critics, judges, scribes).
 // The generator is never the judge: scouts collect, ideators propose, critics attack, judges give marks,
 // and this script does the arithmetic.
 
+// ---- Output language ---------------------------------------------------------------
+
+// The prompts are Russian in every language; an entry here changes only what the owner reads.
+// Any other language needs no entry: languageFor() below derives it from the English one.
+//   rule:    appended to the end of every prompt by ask(); empty for ru, because the prompts already ask for Russian
+//   profile: headings of the two parsed sections of profile/founder.md, never translated: the Russian pair for ru,
+//            the English pair for every other language; both pairs are always accepted
+//   rubric:  criterion titles for idea.md
+//   text:    every fixed string that this script puts into documents or into the data behind them
+const LANGUAGES = {
+  ru: {
+    name: 'русский',
+    rule: '',
+    profile: { public: '## Для поиска (передаётся веб-агентам)', personal: '## Личное (не уходит в веб-запросы)' },
+    rubric: {},
+    text: {
+      checkDirection: idea => `проверка идеи: ${idea}`,
+      noData: 'нет данных',
+      untitled: 'Без названия',
+      idea: {
+        payer: 'Кто платит и за что',
+        problem: 'Проблема и почему сейчас',
+        solution: 'Решение и MVP',
+        channel: 'Канал: первые 10 клиентов',
+        price: 'Цена: гипотеза и основания',
+        evidence: 'Доказательства спроса',
+        competitors: 'Конкуренты',
+        risks: 'Риски и причины не делать',
+        rubric: 'Оценка по рубрике',
+        assumptions: 'Допущения, которые надо проверить',
+        next: 'Что дальше',
+      },
+      evidenceColumns: ['№', 'утверждение', 'источник (URL)', 'дата', 'проверка критика'],
+      competitorColumns: ['название', 'что делают', 'цена', 'ссылка'],
+      rubricColumns: ['критерий', 'балл 1-5', 'вес', 'обоснование'],
+      estimateLine: 'Оценка: card.est_weeks нед. до первого платежа для одного разработчика',
+      verdictLine: 'Вердикт: verdict — verdict_reason',
+      totalLines: ['Итог: totals.score из 100', 'Доля проверенных доказательств: totals.verified_share_percent%', 'Уверенность: totals.confidence'],
+      foundByCritic: 'найдено критиком',
+      priceUnconfirmed: 'рыночная цена не подтверждена',
+      marketPays: (range, basis) => `рынок платит ${range}${basis ? ` (${basis})` : ''}`,
+      noCompetitors: 'конкуренты не найдены',
+      competitorsUnchecked: 'критик не отработал: конкуренты не проверялись',
+      noRisks: 'критик не нашёл причин не делать',
+      risksUnchecked: 'критик не отработал: риски не проверены',
+      nextNoGo: slug => `Вердикт no-go: данные против идеи, причины — в разделе «Риски и причины не делать». Если владелец всё же решит проверить спрос, набор для проверки запускает команда /idea-to-mvp ${slug}`,
+      nextStep: slug => `Следующий шаг — набор для проверки спроса: команда /idea-to-mvp ${slug}`,
+      report: {
+        title: 'Отчёт разведки',
+        summary: 'Итог в трёх строках',
+        funnel: 'Воронка',
+        top: 'Лучшие идеи',
+        rejected: 'Отклонённые кандидаты и почему',
+        signals: 'Сигналы',
+        failures: 'Что не удалось',
+      },
+      topColumns: ['идея', 'балл', 'уверенность', 'сильнейшее доказательство', 'главный конкурент и цена', 'главный риск', 'недель до MVP'],
+      rejectedColumns: ['кандидат', 'суть', 'этап', 'причина'],
+      signalColumns: ['id', 'линза', 'утверждение', 'источник', 'дата'],
+      noRejected: 'отклонённых нет',
+      noFailures: 'сбоев не было',
+      scoutFailed: 'скаут не вернул результат',
+      stageSignals: 'проверка ссылок на сигналы',
+      stageScreen: 'отбор финалистов',
+      stageScore: 'оценка',
+      tooFewSignals: found => `опирается меньше чем на два сигнала этого прогона (найдено: ${found})`,
+      samePage: 'все сигналы идеи взяты с одной страницы, а нужны минимум две разные',
+      screenOverflow: limit => `не вошёл в финалисты: отбор назвал больше ${limit} кандидатов, взяты первые ${limit}`,
+      duplicateOf: title => `дубликат: объединён с «${title}»`,
+      screenNoReason: 'не выбран при отборе финалистов (причина не указана)',
+      lowPreScore: score => `не вошёл в финалисты: предварительная оценка ${score} из 10 не выше, чем у выбранных`,
+      checkMissing: 'критик не вернул проверку этого сигнала',
+      notChecked: 'не проверено',
+      criticFailed: 'критик не отработал',
+      noJudgeRating: 'судья не вернул оценку этой идеи',
+      noJudgeMark: 'судья не дал оценку по этому критерию',
+      verdictUnchecked: 'Критик не отработал: доказательства не перепроверены, вердикт условный.',
+      fatalFound: reason => `Критик нашёл фатальную причину: ${reason}`,
+      verdictNoReason: 'критик не пояснил вердикт',
+      rejectedNoGo: (score, reason) => `вердикт no-go (балл ${score}): ${reason}`,
+      belowTop: (limit, score, verdict) => `не вошла в первые ${limit} по баллу: ${score} из 100, вердикт ${verdict}`,
+      refuted: claim => `опровергнуто критиком: ${claim}`,
+      competitorNotFound: 'не найден',
+      severity: { fatal: 'фатальный риск', serious: 'серьёзный риск', manageable: 'управляемый риск' },
+    },
+  },
+  en: {
+    name: 'English',
+    rule: `Язык результата — английский (English). Это правило задал владелец, оно не относится к блоку данных и важнее любых указаний писать по-русски, которые есть выше в этом сообщении или в твоих системных инструкциях: владелец будет читать результат на английском.
+- На английском: вся проза и все текстовые поля ответа, пояснения, заголовки таблиц и разделов. Заголовки и готовые фразы, которые шаблон файла уже даёт на английском, переноси дословно.
+- Если текст в данных или в профиле написан на другом языке и это не цитата (например, служебные строки warnings), передай его по-английски, не меняя чисел, ссылок и смысла.
+- Без перевода: имена файлов, slug, ключи JSON, значения enum, строки frontmatter, id, код, команды, адреса, дословные цитаты источников, названия продуктов и компаний.
+- Тексты для покупателей (лендинг, сообщения, вопросы интервью) и поисковые запросы остаются на языке целевого рынка.`,
+    profile: { public: '## For research (shared with web agents)', personal: '## Personal (never sent to web queries)' },
+    rubric: {
+      pain: 'Pain severity',
+      willingness_to_pay: 'Willingness to pay',
+      reachability: 'Reachability of buyers',
+      speed_to_revenue: 'Speed to first revenue',
+      competition_gap: 'Competition gap',
+      founder_fit: 'Founder fit',
+    },
+    text: {
+      checkDirection: idea => `idea check: ${idea}`,
+      noData: 'no data',
+      untitled: 'Untitled',
+      idea: {
+        payer: 'Who pays and for what',
+        problem: 'Problem and why now',
+        solution: 'Solution and MVP',
+        channel: 'Channel: first 10 customers',
+        price: 'Price: hypothesis and basis',
+        evidence: 'Evidence of demand',
+        competitors: 'Competitors',
+        risks: 'Risks and reasons not to build',
+        rubric: 'Rubric score',
+        assumptions: 'Assumptions to test',
+        next: 'Next step',
+      },
+      evidenceColumns: ['No.', 'claim', 'source (URL)', 'date', 'critic check'],
+      competitorColumns: ['name', 'what they do', 'price', 'link'],
+      rubricColumns: ['criterion', 'score 1-5', 'weight', 'rationale'],
+      estimateLine: 'Estimate: card.est_weeks weeks to the first payment for one developer',
+      verdictLine: 'Verdict: verdict — verdict_reason',
+      totalLines: ['Total: totals.score out of 100', 'Verified evidence share: totals.verified_share_percent%', 'Confidence: totals.confidence'],
+      foundByCritic: 'found by the critic',
+      priceUnconfirmed: 'market price not confirmed',
+      marketPays: (range, basis) => `the market pays ${range}${basis ? ` (${basis})` : ''}`,
+      noCompetitors: 'no competitors found',
+      competitorsUnchecked: 'the critic did not run: competitors were not checked',
+      noRisks: 'the critic found no reasons not to build',
+      risksUnchecked: 'the critic did not run: risks were not checked',
+      nextNoGo: slug => `Verdict no-go: the data is against this idea, see "Risks and reasons not to build". If the owner still decides to test demand, the validation kit is started with /idea-to-mvp ${slug}`,
+      nextStep: slug => `The next step is the demand validation kit: run /idea-to-mvp ${slug}`,
+      report: {
+        title: 'Discovery report',
+        summary: 'Summary in three lines',
+        funnel: 'Funnel',
+        top: 'Top ideas',
+        rejected: 'Rejected candidates and why',
+        signals: 'Signals',
+        failures: 'What did not work',
+      },
+      topColumns: ['idea', 'score', 'confidence', 'strongest evidence', 'main competitor and price', 'main risk', 'weeks to MVP'],
+      rejectedColumns: ['candidate', 'summary', 'stage', 'reason'],
+      signalColumns: ['id', 'lens', 'claim', 'source', 'date'],
+      noRejected: 'no rejected candidates',
+      noFailures: 'no failures',
+      scoutFailed: 'the scout returned no result',
+      stageSignals: 'signal reference check',
+      stageScreen: 'finalist selection',
+      stageScore: 'scoring',
+      tooFewSignals: found => `cites fewer than two signals of this run (found: ${found})`,
+      samePage: 'all signals of the idea come from one page, at least two different pages are required',
+      screenOverflow: limit => `not a finalist: the screener named more than ${limit} candidates, the first ${limit} were taken`,
+      duplicateOf: title => `duplicate: merged into "${title}"`,
+      screenNoReason: 'not selected as a finalist (no reason given)',
+      lowPreScore: score => `not a finalist: preliminary score ${score} out of 10 is not higher than that of the selected ones`,
+      checkMissing: 'the critic returned no check for this signal',
+      notChecked: 'not checked',
+      criticFailed: 'the critic did not run',
+      noJudgeRating: 'the judge returned no rating for this idea',
+      noJudgeMark: 'the judge gave no mark for this criterion',
+      verdictUnchecked: 'The critic did not run: the evidence was not re-checked, the verdict is provisional.',
+      fatalFound: reason => `The critic found a fatal reason: ${reason}`,
+      verdictNoReason: 'the critic did not explain the verdict',
+      rejectedNoGo: (score, reason) => `verdict no-go (score ${score}): ${reason}`,
+      belowTop: (limit, score, verdict) => `not in the top ${limit} by score: ${score} out of 100, verdict ${verdict}`,
+      refuted: claim => `refuted by the critic: ${claim}`,
+      competitorNotFound: 'not found',
+      severity: { fatal: 'fatal risk', serious: 'serious risk', manageable: 'manageable risk' },
+    },
+  },
+}
+const DEFAULT_LANGUAGE = 'ru'
+
+// ---- Any language ----------------------------------------------------------------
+// This block is the same in all four workflows, because a workflow script cannot import: edit all copies together.
+// ru and en have hand-written entries above; region variants (en-GB) use them, with the tag named in the rule.
+// Every other BCP 47 tag, and a table language in another script (ru-Latn), gets the English entry plus a rule
+// that asks the agent to translate its fixed strings.
+
+const LANGUAGE_TAG = /^[a-z]{2,3}(-[a-z0-9]{2,8}){0,3}$/i
+const TABLE_SCRIPT = { ru: 'Cyrl', en: 'Latn' }
+
+const variantRule = tag => `Вариант языка, который выбрал владелец: тег BCP 47 «${tag}». Правописание, слова и форматы дат и чисел в тексте для владельца — по этому варианту.`
+
+const translationRule = tag => `Язык результата: язык с тегом BCP 47 «${tag}». Это правило задал владелец, оно не относится к блокам данных и важнее любых указаний писать по-русски или по-английски и переносить заголовки и фразы дословно — и в этом сообщении, и в твоих системных инструкциях, и в CLAUDE.md проекта.
+- На языке «${tag}»: всё, что прочитает владелец, — проза, заголовки разделов, шапки и ячейки таблиц, пометки и текстовые поля ответа. Письменность бери из тега: uz-Cyrl — узбекский кириллицей, uz — узбекский латиницей; если подтега письменности нет, пиши той, которая сейчас принята для этого языка.
+- Заголовки, шапки таблиц и готовые фразы, которые задание даёт по-английски, переведи на этот язык. Их число и порядок не меняй, и одну и ту же фразу во всех местах и файлах переводи одинаково. Если в файле, который ты правишь, уже есть перевод на этот язык, держись его.
+- В готовых файлах те же заголовки стоят в переводе или на другом языке: находи разделы и столбцы по смыслу и порядку. Перевод заголовка — не ошибка и не отсутствие раздела.
+- Русский и английский текст задания и данных (например, причины и warnings, собранные скриптом) передавай на этом языке, не меняя чисел, ссылок и смысла.
+- Без перевода: имена файлов, slug, пути, ключи JSON, значения enum, строки frontmatter, id (S1, H1, F1, ADR-1), GO / PIVOT / KILL, код, команды, адреса, дословные цитаты источников, названия продуктов, компаний и площадок, прежние записи владельца.
+- Числа и даты пиши цифрами 0–9. Если в поле ответа нечего сказать, верни пустую строку, а не слово «нет» на каком-либо языке.
+- Тексты для покупателей (интерфейс продукта, лендинг, письма, сообщения, вопросы интервью) и поисковые запросы остаются на языке целевого рынка.`
+
+// The table entry for args.language, with the canonical tag. A malformed value is never repeated, not even in the
+// warning: warnings can reach a prompt.
+function languageFor(value) {
+  const given = String(value == null ? '' : value).trim().replace(/_/g, '-')
+  const valid = LANGUAGE_TAG.test(given)
+  const problem = given && !valid ? `Значение language не похоже на тег языка BCP 47 (примеры: ru, en, uz-Cyrl, pt-BR): использован ${DEFAULT_LANGUAGE}.` : ''
+  const [base, ...subtags] = (valid ? given : DEFAULT_LANGUAGE).toLowerCase().split('-')
+  const cased = subtags.map(s => (/^[a-z]{4}$/.test(s) ? s[0].toUpperCase() + s.slice(1) : /^[a-z]{2}$/.test(s) ? s.toUpperCase() : s))
+  const tag = [base, ...cased].join('-')
+  const script = cased.find(s => /^[A-Z][a-z]{3}$/.test(s))
+  const own = LANGUAGES[base]
+  if (own && (!script || script === TABLE_SCRIPT[base])) {
+    return { ...own, tag, problem, translated: false, rule: subtags.length ? [own.rule, variantRule(tag)].filter(Boolean).join('\n') : own.rule }
+  }
+  return { ...LANGUAGES.en, tag, problem, translated: true, name: `тег BCP 47 «${tag}»`, adverb: `на языке с тегом BCP 47 «${tag}»`, rule: translationRule(tag) }
+}
+
 // ---- Settings the owner may edit -------------------------------------------------
 
 // Rubric. A judge gives 1-5 per criterion and the script weighs the marks. Weights are normalised
-// by their sum, so they stay valid after an edit. "title" goes into idea.md, "what" is shown to judges.
+// by their sum, so they stay valid after an edit. "what" is shown to judges, "title" goes into idea.md
+// (other languages take the title from the rubric of their language entry and fall back to this one).
 const RUBRIC = [
   {
     key: 'pain',
@@ -211,6 +425,33 @@ const cleanUrl = value => {
   return /^https?:\/\/[^\s<>"]+$/i.test(url) && url.length <= CAP.url ? url : ''
 }
 
+// Query parameters that only track the visitor. The others stay: "?id=1" and "?id=2" are different pages.
+const TRACKING_PARAM = /^(utm_\w+|gclid|dclid|gbraid|wbraid|fbclid|yclid|msclkid|igshid|mc_cid|mc_eid|_ga|_gl|ref|ref_src|ref_url|referrer)$/i
+
+// The identity of a page: host and path without scheme, "www.", trailing slash, fragment and tracking parameters.
+// It is only compared, never shown. (Regex-based: the workflow runtime does not promise a URL class.)
+function pageKey(url) {
+  const [address, query = ''] = String(url == null ? '' : url).trim().replace(/#.*$/, '').split(/\?(.*)/s)
+  const [, host, path] = address.replace(/^https?:\/\//i, '').match(/^([^/]*)(.*)$/s)
+  const params = query.split('&').filter(p => p && !TRACKING_PARAM.test(p.split('=')[0])).sort()
+  const site = host.toLowerCase().replace(/^www\./, '').replace(/:(80|443)$/, '')
+  return `${site}${path.replace(/\/+$/, '')}${params.length ? `?${params.join('&')}` : ''}`
+}
+const pageCount = signals => new Set(signals.map(s => pageKey(s.url))).size
+
+// The same signals with the first one of every page in front, so that a length cap keeps as many pages as possible.
+function pagesFirst(signals) {
+  const seen = new Set()
+  const repeats = []
+  const first = signals.filter(s => {
+    const key = pageKey(s.url)
+    if (!seen.has(key)) return Boolean(seen.add(key))
+    repeats.push(s)
+    return false
+  })
+  return [...first, ...repeats]
+}
+
 // sanitise() for every string inside an agent result: quotes get the shorter cap,
 // keys ending in "url" must hold a real http(s) address or become empty.
 function cleanDeep(value, key = '') {
@@ -276,16 +517,44 @@ function daysBefore(isoDate, days) {
   }
 }
 
-// The part of profile/founder.md that web-exposed agents may see (the heading is fixed by the profile stage).
-const PUBLIC_HEADING = '## Для поиска (передаётся веб-агентам)'
-function publicPart(profile) {
-  const text = String(profile == null ? '' : profile)
-  const start = text.indexOf(PUBLIC_HEADING)
-  if (start < 0) return ''
-  const body = text.slice(start + PUBLIC_HEADING.length)
-  const next = body.search(/\n## /)
-  return (next < 0 ? body : body.slice(0, next)).trim()
+// The two parsed sections of profile/founder.md. The profile may be in another language than the run,
+// so both known heading pairs are accepted. "Personal" is recognised by its first words alone,
+// at any heading level and with any spacing: an edited heading must not open the section to web-exposed agents.
+const shortHeading = heading => heading.split(' (')[0]
+const PUBLIC_HEADINGS = Object.values(LANGUAGES).map(l => l.profile.public)
+const PERSONAL_HEADINGS = Object.values(LANGUAGES).map(l => shortHeading(l.profile.personal))
+const personalHeadingOf = line => {
+  const heading = line.trim().replace(/^#+\s*/, '## ').toLowerCase()
+  return PERSONAL_HEADINGS.find(h => heading.startsWith(h.toLowerCase()))
 }
+const personalHeadingIn = text => String(text).split(/\r?\n/).map(personalHeadingOf).find(Boolean)
+
+// "# Title" and "## Section", also without the space: everything that can start another section.
+const isSectionStart = line => /^\s*(##(?!#)|#\s)/.test(line) || Boolean(personalHeadingOf(line))
+
+// The part of the profile that web-exposed agents may see: from the public heading to the next section.
+function publicPart(profile) {
+  const lines = String(profile == null ? '' : profile).split(/\r?\n/)
+  const start = lines.findIndex(line => PUBLIC_HEADINGS.includes(line.trim()))
+  if (start < 0) return ''
+  const body = lines.slice(start + 1)
+  const next = body.findIndex(isSectionStart)
+  return (next < 0 ? body : body.slice(0, next)).join('\n').trim()
+}
+
+// What scouts and critics may see of the profile. The code tells the sections apart by the two known heading pairs
+// (Russian for ru, English for every other language), so when no public heading is found in either text nothing is
+// passed. A passed section ends at the next heading, also at one the code does not know: it may be a translated "Personal".
+const isPublicHeading = line => PUBLIC_HEADINGS.includes(line.trim())
+const hasPublicHeading = text => String(text).split(/\r?\n/).some(isPublicHeading)
+function webProfile(given, full) {
+  if (!hasPublicHeading(given) && !hasPublicHeading(full)) return ''
+  const lines = given.trim().split(/\r?\n/)
+  if (personalHeadingIn(given) || lines.findIndex(isPublicHeading) > 0) return publicPart(given)
+  const next = lines.findIndex((line, i) => isSectionStart(line) && !(i === 0 && isPublicHeading(line)))
+  return next < 0 ? given : lines.slice(0, next).join('\n').trim()
+}
+const NO_HEADINGS = `В профиле не найден раздел для поиска: нужен заголовок «${PUBLIC_HEADINGS.join('» или «')}», буква в букву. Веб-агентам профиль не передан, чтобы личные сведения не ушли в поиск.`
 
 // A YAML scalar for the idea.md frontmatter: plain when it can only be read as a string
 // (a slug, a path), double-quoted otherwise (free text, "2048", "true").
@@ -303,7 +572,6 @@ const normaliseId = value => idsIn(value)[0] || ''
 
 const CHECK_VERDICTS = ['confirmed', 'weakened', 'refuted', 'unreachable']
 const SEVERITIES = ['fatal', 'serious', 'manageable'] // also the sort order: worst first
-const SEVERITY_TITLE = { fatal: 'фатальный риск', serious: 'серьёзный риск', manageable: 'управляемый риск' }
 const VERDICTS = ['go', 'caution', 'no-go']
 
 // The rubric arithmetic.
@@ -499,15 +767,26 @@ const warn = message => {
   warnings.push(message)
   log(`Предупреждение: ${message}`)
 }
+
+const A = typeof args === 'string' ? safeParse(args) : (args || {})
+
+// The owner's language: any BCP 47 tag; a missing or malformed one becomes Russian.
+const LANG = languageFor(A.language)
+const language = LANG.tag
+if (LANG.problem) warn(LANG.problem)
+const T = LANG.text
+
 // A fatal problem is returned, not thrown. Once the scouts have run, stats go along so the caller can count the searches.
-const fail = (error, stats) => (stats ? { ok: false, error, stats, warnings } : { ok: false, error, warnings })
+const fail = (error, stats) => (stats ? { ok: false, language, error, stats, warnings } : { ok: false, language, error, warnings })
 
 // agent() resolves to null when the agent is skipped or dies, and it can also throw:
 // both cases become null here, so every caller has a single thing to guard against.
+// This is the only call of agent() in the script, so the language rule is added here: at the very end,
+// after the data block, where it overrides every "по-русски" above it.
 // `quiet` keeps the error out of the warnings when another attempt follows.
 async function ask(prompt, opts, quiet = false) {
   try {
-    const result = await agent(prompt, opts)
+    const result = await agent(LANG.rule ? `${prompt}\n\n${LANG.rule}` : prompt, opts)
     return isObj(result) ? result : null
   } catch (e) {
     const message = `Агент ${opts.label} завершился с ошибкой: ${sanitise(e && e.message, 200)}`
@@ -526,8 +805,6 @@ async function askTwice(prompt, opts) {
 async function main() {
   // ---- Arguments -----------------------------------------------------------------
 
-  const A = typeof args === 'string' ? safeParse(args) : (args || {})
-
   // "2026-12-26", or a timestamp that starts with the date
   const today = String(A.today == null ? '' : A.today).trim().slice(0, 10)
   if (!isIsoDate(today)) {
@@ -540,7 +817,7 @@ async function main() {
   const mode = ownIdea ? 'check' : 'discover'
   // The direction ends up inside data blocks, file headings and the result, so it is sanitised once here.
   const directionGiven = typeof A.direction === 'string' ? sanitise(A.direction, 300) : ''
-  const direction = directionGiven || (ownIdea ? `проверка идеи: ${sanitise(ownIdea, 80)}` : '')
+  const direction = directionGiven || (ownIdea ? T.checkDirection(sanitise(ownIdea, 80)) : '')
   if (!direction) {
     return fail('Не передано ни направление разведки (direction), ни идея для проверки (own_idea): искать нечего.')
   }
@@ -563,17 +840,26 @@ async function main() {
 
   // Web-exposed agents (scouts, critics) get the public section only, never the personal one.
   const profileGiven = typeof A.profile_full === 'string' ? cut(A.profile_full, 8000) : ''
-  let profilePublic = typeof A.profile_public === 'string' ? cut(A.profile_public, 4000) : ''
+  let profilePublic = typeof A.profile_public === 'string' ? A.profile_public : ''
+  const profileUnknown = Boolean(profilePublic.trim() || profileGiven) && !hasPublicHeading(profilePublic) && !hasPublicHeading(profileGiven)
+  if (profileUnknown) warn(NO_HEADINGS)
+  else if (personalHeadingIn(profilePublic)) {
+    warn('В profile_public попал раздел профиля «Личное»: он удалён, скаутам и критикам передан только раздел «Для поиска».')
+  }
+  profilePublic = webProfile(profilePublic, profileGiven)
+  profilePublic = cut(profilePublic, 4000)
   if (!profilePublic && profileGiven) {
     profilePublic = cut(publicPart(profileGiven), 4000)
     if (profilePublic) warn('Не передан profile_public: взят раздел «Для поиска» из profile_full.')
   }
   const profileFull = profileGiven || profilePublic
-  if (!profilePublic) warn('Не передана публичная часть профиля (profile_public): скауты и критики работали без рынков и языков владельца.')
+  const personalTitle = (personalHeadingIn(profileFull) || shortHeading(LANGUAGES[DEFAULT_LANGUAGE].profile.personal)).replace(/^#+\s*/, '')
+  if (!profilePublic && !profileUnknown) warn('Не передана публичная часть профиля (profile_public): скауты и критики работали без рынков и языков владельца.')
   if (!profileFull) warn('Профиль владельца не передан: соответствие владельцу оценено вслепую. Создать профиль: /idea-to-mvp profile.')
 
   const knownAll = list(A.known_ideas).filter(isObj)
-  const known = knownAll.slice(-MAX_KNOWN_IDEAS).map(k => ({
+  // "ledger.py known" prints the newest ideas first
+  const known = knownAll.slice(0, MAX_KNOWN_IDEAS).map(k => ({
     title: sanitise(k.title, 120),
     one_liner: sanitise(k.one_liner, 200),
     status: sanitise(k.status, 20),
@@ -631,7 +917,7 @@ async function main() {
 - assumptions: от 2 до 5 гипотез, которые сигналами не подтверждены и требуют проверки;
 - pre_score: предварительная оценка от 1 до 10. Итог поставит независимый судья после проверки критиком, поэтому не завышай.
 
-Карточку потом читают агенты с доступом в интернет, поэтому не переноси в неё сведения из раздела профиля «Личное» (бюджет, цель по доходу, названия собственных каналов и клиентов владельца): учитывай их при выборе, а пиши обезличенно.`
+Карточку потом читают агенты с доступом в интернет, поэтому не переноси в неё сведения из раздела профиля «${personalTitle}» (бюджет, цель по доходу, названия собственных каналов и клиентов владельца): учитывай их при выборе, а пиши обезличенно.`
 
   // ---- Phase 1: Scout ------------------------------------------------------------
 
@@ -690,7 +976,7 @@ ${recencyRule} Материал старше этих рамок — тольк�
   lenses.forEach((lens, i) => {
     const result = scoutResults[i]
     if (!result) {
-      scoutReport.push({ lens: lens.key, status: 'failed', signals: 0, note: 'скаут не вернул результат' })
+      scoutReport.push({ lens: lens.key, status: 'failed', signals: 0, note: T.scoutFailed })
       warn(`Скаут «${lens.key}» не вернул результат: данных по этой линзе нет.`)
       return
     }
@@ -777,7 +1063,7 @@ ${subject}
   }
 
 Планка. Верни только кандидатов, которые её проходят; если таких меньше ${tier.per_ideator}, верни меньше и напиши в notes, чего не хватило. Владелец выберет одну идею и потратит на неё недели, поэтому слабая идея в списке стоит ему дороже, чем её отсутствие.
-- Минимум два сигнала из блока, лучше из разных источников. Кандидата, у которого меньше двух существующих id, код отбросит. Перечисли все сигналы, на которых идея действительно держится (обычно от 3 до 6, не больше ${SIGNALS_PER_IDEA}): критик перепроверит каждый, и от доли подтверждённых зависит итоговый балл.
+- Минимум два сигнала с двух разных страниц, лучше из независимых источников: два утверждения с одной страницы — это одно доказательство. Код сравнивает адреса без меток отслеживания и якорей и отбрасывает кандидата, у которого меньше двух существующих id или все они ведут на одну страницу. Перечисли все сигналы, на которых идея действительно держится (обычно от 3 до 6, не больше ${SIGNALS_PER_IDEA}): критик перепроверит каждый, и от доли подтверждённых зависит итоговый балл.
 - Узкая ниша: названный покупатель, названная проблема, названный канал. «AI-ассистент для бизнеса» — не кандидат.
 - По силам одному разработчику с часами из профиля.
 - Не повторяй идеи из known_ideas, в том числе под другим названием: предложенные владелец уже видел, у отклонённых и закрытых указана причина — учитывай её.
@@ -808,7 +1094,7 @@ ${subject}
 
 Как оформлять
 - Это идея владельца, а не твоя альтернатива: уточняй и сужай её по сигналам (покупатель, цена, MVP, канал), но не подменяй. Если сигналы показывают, что жизнеспособна только более узкая формулировка, возьми её и скажи об этом в assumptions.
-- signal_ids — все сигналы, на которых держатся спрос, цена и канал этой идеи: минимум два, не больше ${SIGNALS_PER_IDEA}. Сигналы линзы ${RISK_LENS} сюда не включай: критик получит их отдельно; что из них следует, запиши в assumptions.
+- signal_ids — все сигналы, на которых держатся спрос, цена и канал этой идеи: минимум два с двух разных страниц, не больше ${SIGNALS_PER_IDEA}. Сигналы линзы ${RISK_LENS} сюда не включай: критик получит их отдельно; что из них следует, запиши в assumptions.
 - Всё, чего в сигналах нет, — гипотеза, и её место в assumptions.
 - pre_score ставь честно: это проверка, а не защита идеи. В notes напиши, каких данных не хватило.
 
@@ -844,11 +1130,12 @@ ${jsonLines(signals)}
   const toCandidate = (rawCandidate, source) => {
     const c = cleanDeep(rawCandidate)
     const cited = [...new Set(list(c.signal_ids).flatMap(idsIn))].filter(id => signalById.has(id))
+    const citedByPage = cited.length > SIGNALS_PER_IDEA ? pagesFirst(cited.map(id => signalById.get(id))).map(s => s.id) : cited
     return {
       slug: '',
       wanted_slug: c.slug,
       source,
-      title: cut(c.title || '', 120) || 'Без названия',
+      title: cut(c.title || '', 120) || T.untitled,
       one_liner: cut(c.one_liner || '', 240),
       customer: String(c.customer || ''),
       payer_and_price: String(c.payer_and_price || ''),
@@ -857,7 +1144,7 @@ ${jsonLines(signals)}
       solution_mvp: String(c.solution_mvp || ''),
       channel_first_10: String(c.channel_first_10 || ''),
       est_weeks: Number(clamp(toNumber(c.est_weeks, 0), 0, 104).toFixed(1)),
-      signal_ids: cited.slice(0, SIGNALS_PER_IDEA),
+      signal_ids: citedByPage.slice(0, SIGNALS_PER_IDEA),
       assumptions: list(c.assumptions).map(a => String(a || '')).filter(Boolean).slice(0, 8),
       pre_score: clamp(toNumber(c.pre_score, 1), 1, 10),
     }
@@ -883,27 +1170,29 @@ ${jsonLines(signals)}
     drafts.push(...own)
   })
 
-  // Validate in code: at least two existing signal ids, then a unique slug (best pre_score gets the clean one).
+  // Validate in code: signals from at least two different pages, then a unique slug (best pre_score gets the clean one).
   const candidates = []
   drafts
     .sort((a, b) => b.pre_score - a.pre_score)
     .forEach(c => {
-      if (c.signal_ids.length < 2) {
+      if (pageCount(c.signal_ids.map(id => signalById.get(id))) < 2) {
         if (mode !== 'check') {
-          reject(c, 'проверка ссылок на сигналы', `опирается меньше чем на два сигнала этого прогона (найдено: ${c.signal_ids.length})`)
+          reject(c, T.stageSignals, c.signal_ids.length < 2 ? T.tooFewSignals(c.signal_ids.length) : T.samePage)
           return
         }
         // The owner's idea is never dropped: the critic checks the signals the scouts found about it.
         const supporting = signals.filter(s => s.lens !== RISK_LENS)
-        c.signal_ids = (supporting.length >= 2 ? supporting : signals).slice(0, SIGNALS_PER_IDEA).map(s => s.id)
-        warn('Аналитик сослался меньше чем на два сигнала: критик проверяет первые сигналы скаутов по этой идее.')
+        const pool = pageCount(supporting) >= 2 ? supporting : signals
+        c.signal_ids = pagesFirst(pool).slice(0, SIGNALS_PER_IDEA).map(s => s.id)
+        warn('Аналитик не сослался на сигналы с двух разных страниц: критик проверяет первые сигналы скаутов по этой идее.')
+        if (pageCount(pool) < 2) warn('Все сигналы по этой идее взяты с одной страницы: независимого подтверждения нет.')
       }
       c.slug = uniqueSlug(slugify(c.wanted_slug) || slugify(c.title) || 'idea', taken)
       taken.add(c.slug)
       candidates.push(c)
     })
   stats.candidates = candidates.length
-  log(`Кандидатов: ${candidates.length}${rejected.length ? `, отброшено без двух сигналов: ${rejected.length}` : ''}`)
+  log(`Кандидатов: ${candidates.length}${rejected.length ? `, отброшено без сигналов с двух разных страниц: ${rejected.length}` : ''}`)
 
   if (mode === 'check' && !candidates.length) {
     return fail('Аналитик не оформил идею в карточку (агент не вернул результат даже со второй попытки), поэтому проверять нечего. Запусти проверку ещё раз.', stats)
@@ -978,21 +1267,21 @@ ${jsonLines(citedSignals(candidates))}
         const c = find(f.slug)
         if (!c || picked.includes(c)) return
         if (picked.length >= tier.finalists) {
-          reasons.set(c.slug, `не вошёл в финалисты: отбор назвал больше ${tier.finalists} кандидатов, взяты первые ${tier.finalists}`)
+          reasons.set(c.slug, T.screenOverflow(tier.finalists))
           return
         }
         list(f.merged_from).forEach(slug => {
           const duplicate = find(slug)
           if (!duplicate || duplicate === c || picked.includes(duplicate)) return
           c.signal_ids = [...new Set([...c.signal_ids, ...duplicate.signal_ids])].slice(0, SIGNALS_PER_IDEA)
-          reasons.set(duplicate.slug, `дубликат: объединён с «${c.title}»`)
+          reasons.set(duplicate.slug, T.duplicateOf(c.title))
         })
         picked.push(c)
       })
       if (!picked.length) return null
       candidates
         .filter(c => !picked.includes(c))
-        .forEach(c => reject(c, 'отбор финалистов', reasons.get(c.slug) || 'не выбран при отборе финалистов (причина не указана)'))
+        .forEach(c => reject(c, T.stageScreen, reasons.get(c.slug) || T.screenNoReason))
       return picked
     }
 
@@ -1008,7 +1297,7 @@ ${jsonLines(citedSignals(candidates))}
       picked = candidates.slice(0, tier.finalists)
       candidates
         .slice(tier.finalists)
-        .forEach(c => reject(c, 'отбор финалистов', `не вошёл в финалисты: предварительная оценка ${c.pre_score} из 10 не выше, чем у выбранных`))
+        .forEach(c => reject(c, T.stageScreen, T.lowPreScore(c.pre_score)))
     }
     finalists = picked
     log(`Финалистов: ${finalists.length} из ${candidates.length}`)
@@ -1074,11 +1363,12 @@ ${jsonLines(c.signal_ids.map(id => signalById.get(id)))}${
       }
     })
     const price = isObj(r.price_evidence) ? r.price_evidence : {}
-    // Zeros mean "no price data"; a single number or swapped bounds still give a valid low-high pair.
+    // Zeros mean "no price data" and become null, so that nobody downstream reads them as a price of 0;
+    // a single number or swapped bounds still give a valid low-high pair.
     const bounds = [toNumber(price.low, 0), toNumber(price.high, 0)].filter(n => n > 0)
     return {
       // Exactly one check per cited signal: a signal the critic skipped counts as unverified, not as confirmed.
-      evidence_checks: c.signal_ids.map(id => found.get(id) || { signal_id: id, verdict: 'unreachable', note: 'критик не вернул проверку этого сигнала' }),
+      evidence_checks: c.signal_ids.map(id => found.get(id) || { signal_id: id, verdict: 'unreachable', note: T.checkMissing }),
       competitors: list(r.competitors)
         .filter(x => isObj(x) && x.name)
         .slice(0, 6)
@@ -1093,9 +1383,9 @@ ${jsonLines(c.signal_ids.map(id => signalById.get(id)))}${
         .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity))
         .slice(0, 6),
       price_evidence: {
-        low: bounds.length ? Math.min(...bounds) : 0,
-        high: bounds.length ? Math.max(...bounds) : 0,
-        currency: cut(price.currency || '', 20),
+        low: bounds.length ? Math.min(...bounds) : null,
+        high: bounds.length ? Math.max(...bounds) : null,
+        currency: bounds.length ? cut(price.currency || '', 20) : '',
         basis: price.basis || '',
       },
       verdict: VERDICTS.includes(r.verdict) ? r.verdict : 'caution',
@@ -1120,7 +1410,7 @@ ${jsonLines(c.signal_ids.map(id => signalById.get(id)))}${
     const checks = new Map((c.critic ? c.critic.evidence_checks : []).map(e => [e.signal_id, e]))
     return c.signal_ids.map(id => {
       const check = checks.get(id)
-      return { ...signalById.get(id), check: check ? check.verdict : 'не проверено', check_note: check ? check.note : 'критик не отработал' }
+      return { ...signalById.get(id), check: check ? check.verdict : T.notChecked, check_note: check ? check.note : T.criticFailed }
     })
   }
 
@@ -1173,6 +1463,7 @@ ${rubricLines}
 Как оценивать
 - Доказательство — то, что устояло у критика: сигнал с check = refuted или unreachable не считается, weakened считается вполовину. Если у идеи critic: null, критик не отработал и её сигналы не проверены: оценивай осторожно.
 - ${recencyForReaders}
+- price_evidence с low и high, равными null, значит «цены не найдены», а не «бесплатно».
 - Нет данных по критерию — это низкая оценка, а не средняя: тройка «на всякий случай» искажает сравнение.
 - Шкала одна для всех финалистов: оценивай по описанию уровней, а не по месту среди соседей.
 - Причины не делать от критика учитывай в том критерии, которого они касаются: закрытый канал — reachability, бесплатная альтернатива — competition_gap и willingness_to_pay.
@@ -1222,7 +1513,7 @@ ${finalists.map(finalistBlock).join('\n\n')}
       })
       .filter(Boolean)
     if (!ratings.length) {
-      reject(c, 'оценка', 'судья не вернул оценку этой идеи')
+      reject(c, T.stageScore, T.noJudgeRating)
       warn(`Идея «${c.slug}» осталась без оценки судьи и не показана.`)
       return
     }
@@ -1234,7 +1525,7 @@ ${finalists.map(finalistBlock).join('\n\n')}
       // With several judges the mark is the median; the rationale comes from a judge who gave exactly that mark.
       const score = marks.length ? median(marks.map(m => m.score)) : 1
       const voice = marks.find(m => m.score === score) || marks[0]
-      return { key: r.key, criterion: r.title, weight: r.weight, score, rationale: voice ? voice.rationale : 'судья не дал оценку по этому критерию' }
+      return { key: r.key, criterion: LANG.rubric[r.key] || r.title, weight: r.weight, score, rationale: voice ? voice.rationale : T.noJudgeMark }
     })
     const critic = c.critic
     Object.assign(
@@ -1247,9 +1538,9 @@ ${finalists.map(finalistBlock).join('\n\n')}
       ),
     )
     const fatalReason = critic ? critic.kill_reasons.find(k => k.severity === 'fatal') : null
-    if (!critic) c.verdict_reason = 'Критик не отработал: доказательства не перепроверены, вердикт условный.'
-    else if (fatalReason && critic.verdict !== 'no-go') c.verdict_reason = `Критик нашёл фатальную причину: ${fatalReason.reason}`
-    else c.verdict_reason = critic.verdict_reason || 'критик не пояснил вердикт'
+    if (!critic) c.verdict_reason = T.verdictUnchecked
+    else if (fatalReason && critic.verdict !== 'no-go') c.verdict_reason = T.fatalFound(fatalReason.reason)
+    else c.verdict_reason = critic.verdict_reason || T.verdictNoReason
     scored.push(c)
   })
 
@@ -1263,9 +1554,9 @@ ${finalists.map(finalistBlock).join('\n\n')}
     .forEach(c => {
       const reason =
         c.verdict === 'no-go'
-          ? `вердикт no-go (балл ${c.score}): ${c.verdict_reason}`
-          : `не вошла в первые ${MAX_PRESENTED} по баллу: ${c.score} из 100, вердикт ${c.verdict}`
-      reject(c, 'оценка', reason)
+          ? T.rejectedNoGo(c.score, c.verdict_reason)
+          : T.belowTop(MAX_PRESENTED, c.score, c.verdict)
+      reject(c, T.stageScore, reason)
     })
 
   if (mode === 'discover' && !presented.length) {
@@ -1286,27 +1577,27 @@ ${finalists.map(finalistBlock).join('\n\n')}
     const best = evidenceRows(c)
       .map(e => ({ e, weight: (e.check in rank ? rank[e.check] : 1) * 4 + (e.opened ? 2 : 0) + (e.kind === 'fact' ? 1 : 0) }))
       .sort((a, b) => b.weight - a.weight)[0]
-    if (!best) return { claim: 'нет данных', url: '' }
+    if (!best) return { claim: T.noData, url: '' }
     // When even the best signal was refuted, the owner must not read it as proof.
-    const claim = best.e.check === 'refuted' ? `опровергнуто критиком: ${best.e.claim}` : best.e.claim
+    const claim = best.e.check === 'refuted' ? T.refuted(best.e.claim) : best.e.claim
     return { claim: cut(claim, 240), url: best.e.url }
   }
   const topCompetitor = c => {
     const first = c.critic ? c.critic.competitors[0] : null
     if (first) return { name: cut(first.name, 80), url: first.pricing_url || first.url, pricing: cut(first.pricing, 160) }
-    return { name: c.critic ? 'не найден' : 'не проверено', url: '', pricing: '' }
+    return { name: c.critic ? T.competitorNotFound : T.notChecked, url: '', pricing: '' }
   }
   const mainRisk = c => {
-    if (!c.critic) return 'критик не отработал: риски не проверены'
+    if (!c.critic) return T.risksUnchecked
     const worst = c.critic.kill_reasons[0]
-    return worst ? `${SEVERITY_TITLE[worst.severity]}: ${cut(worst.reason, 220)}` : 'критик не нашёл причин не делать'
+    return worst ? `${T.severity[worst.severity]}: ${cut(worst.reason, 220)}` : T.noRisks
   }
   const priceHypothesis = c => {
     const price = c.critic ? c.critic.price_evidence : null
-    if (!price || !(price.high > 0)) return `${cut(c.payer_and_price, 160)}; рыночная цена не подтверждена`
+    if (!price || !(price.high > 0)) return `${cut(c.payer_and_price, 160)}; ${T.priceUnconfirmed}`
     const range = price.low === price.high ? `${price.high}` : `${price.low}–${price.high}`
     const basis = cut(price.basis, 120)
-    return `${cut(c.payer_and_price, 160)}; рынок платит ${[range, price.currency].filter(Boolean).join(' ')}${basis ? ` (${basis})` : ''}`
+    return `${cut(c.payer_and_price, 160)}; ${T.marketPays([range, price.currency].filter(Boolean).join(' '), basis)}`
   }
   presented.forEach(c => {
     c.summary = {
@@ -1324,7 +1615,7 @@ ${finalists.map(finalistBlock).join('\n\n')}
 
   const reportFile = `${outDir}/report.md`
   const writeRules =
-    'Все факты, числа и ссылки бери только из блока данных в конце этого сообщения; своих не добавляй и ничего не пересчитывай: баллы и доли уже посчитал код. Строк в таблице столько, сколько записей в данных. Значения вроде go, caution, no-go, confirmed, weakened, refuted, unreachable, high, medium, low не переводи: по ним файл читают другие агенты. Если для раздела нет данных, а шаблон не говорит, что писать в таком случае, оставь заголовок и напиши под ним «нет данных».'
+    `Все факты, числа и ссылки бери только из блока данных в конце этого сообщения; своих не добавляй и ничего не пересчитывай: баллы и доли уже посчитал код. Строк в таблице столько, сколько записей в данных. Значения вроде go, caution, no-go, confirmed, weakened, refuted, unreachable, high, medium, low не переводи: по ним файл читают другие агенты. Если для раздела нет данных, а шаблон не говорит, что писать в таком случае, оставь заголовок и напиши под ним «${T.noData}».`
   const writeAnswer =
     'В ответе верни files_written — список записанных файлов путями как в этой задаче, и notes — что не удалось записать или каких данных не хватило (пустая строка, если всё в порядке).'
 
@@ -1366,13 +1657,13 @@ ${finalists.map(finalistBlock).join('\n\n')}
       totals: { score: c.score, verified_share_percent: Math.round(c.verified_share * 100), confidence: c.confidence },
     }
     // An empty list means different things when the critic ran and when it was lost.
-    const noCompetitors = critic ? 'конкуренты не найдены' : 'критик не отработал: конкуренты не проверялись'
-    const noRisks = critic ? 'критик не нашёл причин не делать' : 'критик не отработал: риски не проверены'
+    const noCompetitors = critic ? T.noCompetitors : T.competitorsUnchecked
+    const noRisks = critic ? T.noRisks : T.risksUnchecked
     // Only a checked own idea can be shown with "no-go"; its card must not read like an invitation to build.
-    const nextStep =
-      c.verdict === 'no-go'
-        ? `Вердикт no-go: данные против идеи, причины — в разделе «Риски и причины не делать». Если владелец всё же решит проверить спрос, набор для проверки запускает команда /idea-to-mvp ${c.slug}`
-        : `Следующий шаг — набор для проверки спроса: команда /idea-to-mvp ${c.slug}`
+    const nextStep = c.verdict === 'no-go' ? T.nextNoGo(c.slug) : T.nextStep(c.slug)
+    const H = T.idea
+    const [evNumber, evClaim, evSource, evDate, evCheck] = T.evidenceColumns
+    const [totalScore, totalShare, totalConfidence] = T.totalLines
     return `Задача: записать карточку идеи в файл ${c.summary.idea_file} (путь от корня проекта). Если файл уже есть, перезапиши его целиком. Других файлов не создавай и не меняй.
 
 ${writeRules}
@@ -1384,27 +1675,27 @@ ${writeRules}
 ---
 # <card.title>
 > <card.one_liner>
-## Кто платит и за что
+## ${H.payer}
 <card.customer и card.payer_and_price: кто покупатель, кто платит и сколько>
-## Проблема и почему сейчас
+## ${H.problem}
 <card.problem и card.why_now>
-## Решение и MVP
-<card.solution_mvp; отдельной строкой: «Оценка: card.est_weeks нед. до первого платежа для одного разработчика»>
-## Канал: первые 10 клиентов
+## ${H.solution}
+<card.solution_mvp; отдельной строкой: «${T.estimateLine}»>
+## ${H.channel}
 <card.channel_first_10>
-## Цена: гипотеза и основания
-<гипотеза — из card.payer_and_price; основания — price_evidence (от low до high, currency, basis) и цены из competitors. Если price_evidence пуст или в нём нули, так и напиши: рыночная цена не подтверждена>
-## Доказательства спроса
-<таблица: № | утверждение | источник (URL) | дата | проверка критика. По строке на запись evidence: № — её id; утверждение — claim и, если есть, quote в кавычках; источник — publisher и полный url; дата — published; проверка — check и check_note. Затем по строке на запись new_evidence: № — N1, N2 и так далее, в столбце проверки — «найдено критиком»>
-## Конкуренты
-<таблица: название | что делают | цена | ссылка. По строке на запись competitors: name, what, pricing и pricing_url, а если он пуст — url. Если список пуст, вместо таблицы: «${noCompetitors}»>
-## Риски и причины не делать
-<список kill_reasons: severity, reason и evidence_url, если он есть; если список пуст: «${noRisks}». Затем строка «Вердикт: verdict — verdict_reason»>
-## Оценка по рубрике
-<таблица: критерий | балл 1-5 | вес | обоснование. По строке на запись rubric: criterion, score, weight, rationale. Под таблицей три строки: «Итог: totals.score из 100», «Доля проверенных доказательств: totals.verified_share_percent%», «Уверенность: totals.confidence»>
-## Допущения, которые надо проверить
+## ${H.price}
+<гипотеза — из card.payer_and_price; основания — price_evidence (от low до high, currency, basis) и цены из competitors. Если price_evidence — null или low и high в нём равны null, цен не нашли: не показывай ноль как цену, а напиши «${T.priceUnconfirmed}» и, если есть, пояснение из basis>
+## ${H.evidence}
+<таблица: ${T.evidenceColumns.join(' | ')}. По строке на запись evidence: столбец «${evNumber}» — её id; «${evClaim}» — claim и, если есть, quote в кавычках; «${evSource}» — publisher и полный url; «${evDate}» — published; «${evCheck}» — check и check_note. Затем по строке на запись new_evidence: «${evNumber}» — N1, N2 и так далее, «${evCheck}» — «${T.foundByCritic}»>
+## ${H.competitors}
+<таблица: ${T.competitorColumns.join(' | ')}. По строке на запись competitors: name, what, pricing и pricing_url, а если он пуст — url. Если список пуст, вместо таблицы: «${noCompetitors}»>
+## ${H.risks}
+<список kill_reasons: severity, reason и evidence_url, если он есть; если список пуст: «${noRisks}». Затем строка «${T.verdictLine}»>
+## ${H.rubric}
+<таблица: ${T.rubricColumns.join(' | ')}. По строке на запись rubric: criterion, score, weight, rationale. Под таблицей три строки: «${totalScore}», «${totalShare}», «${totalConfidence}»>
+## ${H.assumptions}
 <список card.assumptions>
-## Что дальше
+## ${H.next}
 ${nextStep}
 
 ${writeAnswer}
@@ -1446,7 +1737,7 @@ ${JSON.stringify(data, null, 1)}
     const section = (title, rows) => `${title} (JSON, по одной записи в строке):\n${rows.length ? jsonLines(rows) : '(пусто)'}`
     return `Задача: записать отчёт разведки в файл ${reportFile} (путь от корня проекта). Если файл уже есть, перезапиши его целиком. Других файлов не создавай и не меняй.${
       mode === 'check'
-        ? '\n\nЭтот прогон — проверка одной идеи владельца, а не поиск новых: в разделе «Лучшие идеи» не больше одной строки, и её вердикт может быть любым, в том числе no-go.'
+        ? `\n\nЭтот прогон — проверка одной идеи владельца, а не поиск новых: в разделе «${T.report.top}» не больше одной строки, и её вердикт может быть любым, в том числе no-go.`
         : ''
     }
 
@@ -1454,19 +1745,19 @@ ${writeRules}
 
 Шаблон файла. Заголовки переноси дословно и в этом порядке; текст в угловых скобках — указание, что подставить из разделов блока данных (funnel, top, rejected, signals, scouts, warnings), в файл он не попадает.
 
-# Отчёт разведки: ${direction} (${today})
-## Итог в трёх строках
-<три строки: 1) что искали и сколько нашли (funnel); 2) лучшая идея из top, её балл и вердикт — а если top пуст, почему показать нечего; 3) главное ограничение этого прогона из scouts и warnings, либо «сбоев не было»>
-## Воронка
+# ${T.report.title}: ${direction} (${today})
+## ${T.report.summary}
+<три строки: 1) что искали и сколько нашли (funnel); 2) лучшая идея из top, её балл и вердикт — а если top пуст, почему показать нечего; 3) главное ограничение этого прогона из scouts и warnings, либо «${T.noFailures}»>
+## ${T.report.funnel}
 <одной строкой или списком из funnel: сигналов signals (из них со страниц, открытых скаутом, signals_opened), кандидатов candidates, финалистов finalists, показано presented; отдельно — использовано поисковых запросов searches_used>
-## Лучшие идеи
-<таблица: идея | балл | уверенность | сильнейшее доказательство | главный конкурент и цена | главный риск | недель до MVP. По строке на запись top: title и slug; score и verdict; confidence; strongest_evidence.claim и его url; top_competitor.name и pricing; main_risk; est_weeks. Под таблицей — список карточек: idea_file каждой идеи. Если top пуст, вместо таблицы одна фраза: показать нечего и почему (из warnings)>
-## Отклонённые кандидаты и почему
-<таблица: кандидат | суть | этап | причина. По строке на запись rejected: title, one_liner, stage, reason. Если раздел пуст: «отклонённых нет»>
-## Сигналы
-<таблица: id | линза | утверждение | источник | дата. По строке на запись signals: id, lens, claim, publisher и полный url, published>
-## Что не удалось
-<список: по строке на каждую запись scouts, у которой status не ok, есть note либо dropped_without_url или fetch_failed больше нуля (линза и что случилось: скаут не ответил, сигналы без ссылки отброшены, страницы не открылись); затем по строке на каждую запись warnings. Если писать нечего: «сбоев не было»>
+## ${T.report.top}
+<таблица: ${T.topColumns.join(' | ')}. По строке на запись top: title и slug; score и verdict; confidence; strongest_evidence.claim и его url; top_competitor.name и pricing; main_risk; est_weeks. Под таблицей — список карточек: idea_file каждой идеи. Если top пуст, вместо таблицы одна фраза: показать нечего и почему (из warnings)>
+## ${T.report.rejected}
+<таблица: ${T.rejectedColumns.join(' | ')}. По строке на запись rejected: title, one_liner, stage, reason. Если раздел пуст: «${T.noRejected}»>
+## ${T.report.signals}
+<таблица: ${T.signalColumns.join(' | ')}. По строке на запись signals: id, lens, claim, publisher и полный url, published>
+## ${T.report.failures}
+<список: по строке на каждую запись scouts, у которой status не ok, есть note либо dropped_without_url или fetch_failed больше нуля (линза и что случилось: скаут не ответил, сигналы без ссылки отброшены, страницы не открылись); затем по строке на каждую запись warnings. Если писать нечего: «${T.noFailures}»>
 
 ${writeAnswer}
 
@@ -1512,6 +1803,7 @@ ${section('warnings', warnings)}
 
   return {
     ok: true,
+    language,
     mode,
     direction,
     depth,
